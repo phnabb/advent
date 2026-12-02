@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>For You</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%;
+    background-color: #08080e;
+    overflow: hidden;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas {
+    display: block;
+    width: 100%; height: 100%;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let WIDTH = 0, HEIGHT = 0;
+let COLS = 100, ROWS = 56;
+let CELL_W = 10, CELL_H = 14;
+let OFFSET_X = 0, OFFSET_Y = 0;
+let FONT_SIZE = 13;
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  WIDTH = window.innerWidth;
+  HEIGHT = window.innerHeight;
+  canvas.width = WIDTH * dpr;
+  canvas.height = HEIGHT * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const isMobile = WIDTH < 650;
+  COLS = isMobile ? 54 : 100;
+  ROWS = isMobile ? 64 : 56;
+
+  const maxCellW = (WIDTH - 12) / COLS;
+  const maxCellH = (HEIGHT - 36) / ROWS;
+
+  CELL_W = Math.min(maxCellW, maxCellH / 1.35);
+  CELL_H = CELL_W * 1.35;
+  FONT_SIZE = Math.max(8, Math.floor(CELL_H * 0.92));
+
+  OFFSET_X = (WIDTH - COLS * CELL_W) / 2;
+  OFFSET_Y = (HEIGHT - 28 - ROWS * CELL_H) / 2;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// Палитра цветов через объекты (без квадратных скобок)
+function rgb(r, g, b) {
+  return { r: r, g: g, b: b };
+}
+
+const BLACK  = rgb(8, 8, 14);
+const RED    = rgb(240, 55, 80);
+const PINK   = rgb(255, 135, 175);
+const BLUE   = rgb(65, 145, 255);
+const CYAN   = rgb(100, 230, 255);
+const GOLD   = rgb(255, 205, 65);
+const WHITE  = rgb(245, 245, 250);
+const PURPLE = rgb(170, 95, 255);
+const CITY_DARK = rgb(22, 26, 42);
+
+let state = "menu";
+let t = 0.0;
+let scene_t = 0.0;
+let rockets = new Array();
+let sparks = new Array();
+
+function getHeartValue(nx, ny) {
+  const y = -ny * 1.3 + 0.15;
+  const x = nx * 1.15;
+  return Math.pow(x * x + y * y - 1, 3) - (x * x) * Math.pow(y, 3);
+}
+
+function isInHeart(nx, ny) {
+  return getHeartValue(nx, ny) <= 0;
+}
+
+function getSector(nx, ny) {
+  if (ny < -0.02) return nx < 0 ? 1 : 2;
+  return 3;
+}
+
+function drawChar(ch, col, row, color, brightness) {
+  if (brightness === undefined) brightness = 1.0;
+  if (col < 0 || col >= COLS || row < 0 || row >= ROWS) return;
+  const br = Math.max(0, Math.min(1, brightness));
+  if (br <= 0.02) return;
+  const r = Math.min(255, Math.floor(color.r * br));
+  const g = Math.min(255, Math.floor(color.g * br));
+  const b = Math.min(255, Math.floor(color.b * br));
+  ctx.fillStyle = "rgb(" + r + "," + g + "," + b + ")";
+  ctx.fillText(ch, OFFSET_X + (col + 0.5) * CELL_W, OFFSET_Y + (row + 0.5) * CELL_H);
+}
+
+function drawDoubleFrame(time, baseColor, accentColor) {
+  const left = 2, right = COLS - 3;
+  const top = 2, bottom = ROWS - 3;
+  for (let r = top; r <= bottom; r++) {
+    for (let c = left; c <= right; c++) {
+      const isBorder = ((r === top || r === bottom) && c >= left && c <= right) ||
+                       ((c === left || c === right) && r >= top && r <= bottom);
+      if (isBorder) {
+        const wave = 0.45 + 0.55 * Math.sin((c + r) * 0.15 - time * 4);
+        const col = wave > 0.9 ? accentColor : baseColor;
+        let ch = "|";
+        if ((r === top || r === bottom) && (c === left || c === right)) ch = "+";
+        else if (r === top || r === bottom) ch = "-";
+        drawChar(ch, c, r, col, wave);
+      }
+    }
+  }
+}
+
+function drawAsciiLine(x0, y0, x1, y1, ch, color, brightness, skipBox) {
+  x0 = Math.round(x0); y0 = Math.round(y0);
+  x1 = Math.round(x1); y1 = Math.round(y1);
+  const dx = Math.abs(x1 - x0);
+  const dy = Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1;
+  const sy = y0 < y1 ? 1 : -1;
+  let err = dx - dy;
+
+  while (true) {
+    if (x0 >= 4 && x0 < COLS - 4 && y0 >= 4 && y0 < ROWS - 4) {
+      const insideBox = skipBox && x0 >= skipBox.l && x0 <= skipBox.r && y0 >= skipBox.t && y0 <= skipBox.b;
+      if (!insideBox) {
+        drawChar(ch, x0, y0, color, brightness);
+      }
+    }
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = 2 * err;
+    if (e2 > -dy) { err -= dy; x0 += sx; }
+    if (e2 < dx)  { err += dx; y0 += sy; }
+  }
+}
+
+// =====================================================================
+// СЦЕНА 1 (Красная): Анимация вырисовки цельного сердца и надпись
+// =====================================================================
+function renderScene1(time) {
+  drawDoubleFrame(time, RED, PINK);
+
+  const drawProgress = Math.min(1.0, time / 2.5);
+  const beat = drawProgress >= 1.0 ? Math.pow(Math.sin((time - 2.5) * 3.5), 4) * 0.07 : 0.0;
+  const pulse = 1.0 + beat;
+
+  const centerMsg = "I  L O V E  Y O U";
+  const msgRow = Math.floor(ROWS / 2);
+  const msgStart = Math.floor((COLS - centerMsg.length) / 2);
+  const currentMaxNy = -1.05 + drawProgress * 2.25;
+
+  const scaleX = COLS < 70 ? COLS / 2.25 : COLS / 3.2;
+  const scaleY = COLS < 70 ? ROWS / 3.15 : ROWS / 2.8;
+
+  for (let r = 4; r < ROWS - 4; r++) {
+    for (let c = 4; c < COLS - 4; c++) {
+      const nx = (c - COLS / 2) / scaleX;
+      const ny = (r - ROWS / 2 + 1) / scaleY;
+
+      if (Math.abs(r - msgRow) <= 1 && c >= (msgStart - 2) && c < (msgStart + centerMsg.length + 2)) {
+        if (drawProgress > 0.45 && r === msgRow && c >= msgStart && c < msgStart + centerMsg.length) {
+          const ch = centerMsg.charAt(c - msgStart);
+          if (ch !== " ") {
+            const textAlpha = Math.min(1.0, (drawProgress - 0.45) * 4.0);
+            drawChar(ch, c, r, WHITE, textAlpha);
+          }
+        }
+        continue;
+      }
+
+      if (ny > currentMaxNy) continue;
+
+      const val = getHeartValue(nx / pulse, ny / pulse);
+      if (val <= 0) {
+        if (drawProgress < 1.0 && (currentMaxNy - ny) < 0.09) {
+          drawChar("*", c, r, WHITE, 1.0);
+        } else {
+          const glow = 0.8 + 0.2 * Math.sin(time * 3 + c * 0.1 + r * 0.1);
+          const ch = (c + r) % 2 === 0 ? "#" : "*";
+          drawChar(ch, c, r, RED, glow);
+        }
+      }
+    }
+  }
+}
+
+// =====================================================================
+// СЦЕНА 2 (Синяя): Плавный глубокий космос, туманность, метеоры и 3D-астролябия
+// =====================================================================
+function renderScene2(time) {
+  drawDoubleFrame(time, BLUE, CYAN);
+
+  const cx = COLS / 2.0;
+  const cy = ROWS / 2.0;
+  const isMobile = COLS < 70;
+
+  const boxW = isMobile ? Math.min(COLS - 8, 44) : 62;
+  const boxH = 11;
+  const leftB = Math.floor(cx - boxW / 2);
+  const rightB = Math.floor(cx + boxW / 2);
+  const topB = Math.floor(cy - boxH / 2);
+  const botB = Math.floor(cy + boxH / 2);
+  const holoBox = { l: leftB - 1, r: rightB + 1, t: topB - 1, b: botB + 1 };
+
+  // 1. КОСМИЧЕСКАЯ ТУМАННОСТЬ И ДАЛЕКИЕ ДЫШАЩИЕ ЗВЕЗДЫ
+  for (let r = 4; r < ROWS - 4; r++) {
+    for (let c = 4; c < COLS - 4; c++) {
+      if (c >= holoBox.l && c <= holoBox.r && r >= holoBox.t && r <= holoBox.b) continue;
+
+      const nx = (c - cx) / 35.0;
+      const ny = (r - cy) / 16.0;
+      const nebula = Math.sin(nx * 2.0 + ny * 1.6 + time * 0.18) * Math.cos(nx * 1.4 - ny * 2.2 - time * 0.14);
+
+      const starHash = (c * 73 + r * 137) % 181;
+      if (starHash === 0) {
+        const twinkle = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(time * 2.2 + c + r));
+        const ch = twinkle > 0.82 ? "*" : "+";
+        drawChar(ch, c, r, twinkle > 0.88 ? WHITE : CYAN, twinkle);
+      } else if (starHash < 5) {
+        const twinkle = 0.25 + 0.4 * (0.5 + 0.5 * Math.sin(time * 1.4 + c * 0.7));
+        drawChar(".", c, r, BLUE, twinkle);
+      } else if (nebula > 0.42 && (c + r) % 2 === 0) {
+        const nebCol = nebula > 0.68 ? PURPLE : BLUE;
+        drawChar(nebula < 0.62 ? "." : ":", c, r, nebCol, 0.24);
+      }
+    }
+  }
+
+  // 2. ПЛАВНЫЕ ПАДАЮЩИЕ ЗВЕЗДЫ
+  for (let mIdx = 0; mIdx < 4; mIdx++) {
+    const cycleLen = 4.8 + (mIdx % 3) * 1.3;
+    const localT = (time + mIdx * 2.1) % cycleLen;
+    if (localT < 1.65) {
+      const prog = localT / 1.65;
+      const startX = (isMobile ? 16.0 : 26.0) + ((mIdx * 27) % Math.max(10, COLS - 22));
+      const startY = 4.0 + ((mIdx * 5) % 11);
+
+      const headX = startX - prog * (isMobile ? 32.0 : 46.0);
+      const headY = startY + prog * (isMobile ? 18.0 : 23.0);
+
+      const tailLen = isMobile ? 12 : 16;
+      for (let seg = 0; seg < tailLen; seg++) {
+        const tx = Math.round(headX + seg * 1.35);
+        const ty = Math.round(headY - seg * 0.68);
+        if (tx >= 4 && tx < COLS - 4 && ty >= 4 && ty < ROWS - 4) {
+          if (!(tx >= holoBox.l && tx <= holoBox.r && ty >= holoBox.t && ty <= holoBox.b)) {
+            const lifeEnv = Math.sin(prog * Math.PI);
+            const fade = (1.0 - seg / tailLen) * (0.35 + 0.65 * lifeEnv);
+            if (seg === 0) {
+              const sparkle = Math.floor(time * 18 + mIdx) % 2 === 0 ? "*" : "+";
+              drawChar(sparkle, tx, ty, WHITE, Math.min(1.0, fade * 1.3));
+            } else if (seg < 5) {
+              drawChar("+", tx, ty, CYAN, fade * 0.9);
+            } else {
+              drawChar(".", tx, ty, BLUE, fade * 0.7);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. МЕДЛЕННЫЙ 3D-ДРЕЙФ СКВОЗЬ ЗВЕЗДЫ
+  const numStars = 55;
+  for (let i = 0; i < numStars; i++) {
+    const angle = i * 2.39996;
+    const radius = 9.0 + (i * 19 % 25);
+    const z = 10.0 - ((time * 1.9 + i * 0.45) % 9.5);
+
+    const sx = cx + (Math.cos(angle) * radius) / z * (isMobile ? 2.6 : 4.2);
+    const sy = cy + (Math.sin(angle) * radius) / z * 2.1;
+    const ix = Math.floor(sx), iy = Math.floor(sy);
+
+    if (ix >= 4 && ix < COLS - 4 && iy >= 4 && iy < ROWS - 4) {
+      if (!(ix >= holoBox.l && ix <= holoBox.r && iy >= holoBox.t && iy <= holoBox.b)) {
+        const depthFactor = 1.0 - (z / 10.0);
+        if (depthFactor > 0.78) {
+          drawChar("*", ix, iy, WHITE, depthFactor * 0.9);
+        } else if (depthFactor > 0.45) {
+          drawChar("+", ix, iy, CYAN, depthFactor * 0.75);
+        }
+      }
+    }
+  }
+
+  // 4. ПЛАВНО ВРАЩАЮЩИЙСЯ 3D-КРИСТАЛЛ (АСТРОЛЯБИЯ)
+  const vertices3d = new Array(
+    { x: 0, y: -1.35, z: 0 },
+    { x: 0, y: 1.35, z: 0 },
+    { x: -1.45, y: 0, z: 0 },
+    { x: 1.45, y: 0, z: 0 },
+    { x: 0, y: 0, z: -1.45 },
+    { x: 0, y: 0, z: 1.45 }
+  );
+  const edges = new Array(
+    { a: 0, b: 2 }, { a: 0, b: 3 }, { a: 0, b: 4 }, { a: 0, b: 5 },
+    { a: 1, b: 2 }, { a: 1, b: 3 }, { a: 1, b: 4 }, { a: 1, b: 5 },
+    { a: 2, b: 4 }, { a: 4, b: 3 }, { a: 3, b: 5 }, { a: 5, b: 2 }
+  );
+
+  const rotY = time * 0.35;
+  const rotX = Math.sin(time * 0.25) * 0.3;
+  const projected = new Array();
+  for (let i = 0; i < vertices3d.length; i++) {
+    const v = vertices3d[i];
+    const x1 = v.x * Math.cos(rotY) - v.z * Math.sin(rotY);
+    const z1 = v.x * Math.sin(rotY) + v.z * Math.cos(rotY);
+    const y2 = v.y * Math.cos(rotX) - z1 * Math.sin(rotX);
+    const z2 = v.y * Math.sin(rotX) + z1 * Math.cos(rotX);
+
+    const scale = (isMobile ? 21.0 : 26.0) / (z2 + 4.2);
+    const px = cx + x1 * scale * (isMobile ? 1.4 : 2.1);
+    const py = cy + y2 * scale * 1.1;
+    projected.push({ x: px, y: py, z: z2 });
+  }
+
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    const p1 = projected[e.a];
+    const p2 = projected[e.b];
+    const isFront = ((p1.z + p2.z) * 0.5) < 0;
+    drawAsciiLine(
+      p1.x, p1.y, p2.x, p2.y,
+      isFront ? "+" : ":",
+      isFront ? CYAN : BLUE,
+      isFront ? 0.75 : 0.35,
+      holoBox
+    );
+  }
+
+  for (let i = 0; i < projected.length; i++) {
+    const p = projected[i];
+    const ix = Math.round(p.x), iy = Math.round(p.y);
+    if (ix >= 4 && ix < COLS - 4 && iy >= 4 && iy < ROWS - 4) {
+      if (!(ix >= holoBox.l && ix <= holoBox.r && iy >= holoBox.t && iy <= holoBox.b)) {
+        drawChar(p.z < 0 ? "@" : "*", ix, iy, p.z < 0 ? WHITE : CYAN, 0.95);
+      }
+    }
+  }
+
+  // 5. ОРБИТАЛЬНЫЕ КОЛЬЦА СОЗВЕЗДИЙ
+  const radii = isMobile ? new Array(14.5, 17.5) : new Array(19.0, 23.5);
+  for (let ringIdx = 0; ringIdx < radii.length; ringIdx++) {
+    const rRad = radii[ringIdx];
+    const steps = 48;
+    for (let s = 0; s < steps; s++) {
+      const ang = (s / steps) * 2 * Math.PI + time * (ringIdx === 0 ? 0.16 : -0.12);
+      const rx = cx + Math.cos(ang) * rRad * (isMobile ? 1.35 : 1.95);
+      const ry = cy + Math.sin(ang) * rRad * (isMobile ? 1.15 : 0.85);
+      const ix = Math.floor(rx), iy = Math.floor(ry);
+      if (ix >= 4 && ix < COLS - 4 && iy >= 4 && iy < ROWS - 4) {
+        if (!(ix >= holoBox.l && ix <= holoBox.r && iy >= holoBox.t && iy <= holoBox.b)) {
+          if (s % 6 === 0) drawChar("*", ix, iy, WHITE, 0.9);
+          else if (s % 2 === 0) drawChar(".", ix, iy, ringIdx === 0 ? CYAN : BLUE, 0.45);
+        }
+      }
+    }
+  }
+
+  // 6. ГОЛОГРАФИЧЕСКАЯ КАРТОЧКА И МЯГКАЯ СКАН-ЛИНИЯ
+  const scanRow = topB + 1 + (Math.floor(time * 3.5) % (boxH - 1));
+  for (let r = topB + 1; r < botB; r++) {
+    for (let c = leftB + 1; c < rightB; c++) {
+      if (r === scanRow) drawChar("-", c, r, BLUE, 0.22);
+      else if ((c + r) % 4 === 0) drawChar(".", c, r, BLUE, 0.1);
+    }
+  }
+
+  for (let r = topB; r <= botB; r++) {
+    for (let c = leftB; c <= rightB; c++) {
+      if (r === topB || r === botB || c === leftB || c === rightB) {
+        const wave = 0.7 + 0.3 * Math.sin(time * 2.5 - c * 0.2 + r * 0.3);
+        if ((r === topB || r === botB) && (c === leftB || c === rightB)) {
+          drawChar("#", c, r, WHITE, 1.0);
+        } else if ((r === topB || r === botB) && Math.abs(c - Math.floor(cx)) <= 3) {
+          drawChar("*", c, r, c === Math.floor(cx) ? WHITE : CYAN, 1.0);
+        } else if (r === topB || r === botB) {
+          drawChar("=", c, r, CYAN, wave);
+        } else {
+          drawChar("|", c, r, CYAN, wave);
+        }
+      }
+    }
+  }
+
+  // 7. ПЛАВНОЕ ПОСТРОЧНОЕ ПОЯВЛЕНИЕ ПРИЗНАНИЯ
+  const lines = isMobile ? new Array(
+    "СРЕДИ МИЛЛИОНОВ ЗВЕЗД",
+    "",
+    "ТЫ — САМАЯ ЯРКАЯ",
+    "",
+    "СПАСИБО, ЧТО ТЫ ЕСТЬ <3"
+  ) : new Array(
+    "С Р Е Д И   М И Л Л И О Н О В   З В Е З Д",
+    "",
+    "Т Ы  —  С А М А Я   Я Р К А Я",
+    "",
+    "С П А С И Б О ,   Ч Т О   Т Ы   Е С Т Ь   <3"
+  );
+  const glyphPool = "01*+#@&%";
+  const startRow = Math.floor(cy) - Math.floor(lines.length / 2);
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    if (!line) continue;
+    const r = startRow + idx;
+    const msgStart = Math.floor((COLS - line.length) / 2);
+    const lineAppearTime = idx * 1.1;
+    if (time < lineAppearTime) continue;
+
+    const progress = Math.min(1.0, (time - lineAppearTime) / 1.8);
+    const visibleChars = Math.floor(line.length * progress);
+
+    for (let i = 0; i < visibleChars; i++) {
+      const ch = line.charAt(i);
+      if (ch === " ") continue;
+      const c = msgStart + i;
+      if (progress < 1.0 && i >= visibleChars - 2) {
+        const randCh = glyphPool.charAt(Math.floor(time * 16 + i) % glyphPool.length);
+        drawChar(randCh, c, r, WHITE, 1.0);
+      } else if (idx === lines.length - 1 && i >= line.length - 2) {
+        const pulse = 0.8 + 0.2 * Math.sin(time * 3.5);
+        drawChar(ch, c, r, PINK, pulse);
+      } else {
+        const glow = 0.88 + 0.12 * Math.sin(time * 2.5 + i * 0.25);
+        drawChar(ch, c, r, idx === 2 ? WHITE : CYAN, glow);
+      }
+    }
+  }
+}
+
+// =====================================================================
+// СЦЕНА 3 (Золотая): Ночная панорама, лунная дорожка и двойной салют-сердце
+// =====================================================================
+function spawnHeartFirework(cx, cy) {
+  const palettes = new Array(
+    { c1: GOLD, c2: WHITE },
+    { c1: RED, c2: PINK },
+    { c1: CYAN, c2: WHITE },
+    { c1: PURPLE, c2: GOLD }
+  );
+  const chosen = palettes[Math.floor(Math.random() * palettes.length)];
+  const isMobile = COLS < 70;
+  const sizeMult = isMobile ? 0.65 : 1.0;
+
+  for (let i = 0; i < 90; i++) {
+    const ang = (i / 90) * 2 * Math.PI;
+    const hx = 16 * Math.pow(Math.sin(ang), 3);
+    const hy = -(13 * Math.cos(ang) - 5 * Math.cos(2 * ang) - 2 * Math.cos(3 * ang) - Math.cos(4 * ang));
+    const scale = (0.068 + Math.random() * 0.014) * sizeMult;
+    sparks.push({ x: cx, y: cy, vx: hx * scale, vy: hy * scale * 0.65, life: 1.0, col: chosen.c1, trail: true });
+  }
+
+  for (let i = 0; i < 45; i++) {
+    const ang = (i / 45) * 2 * Math.PI;
+    const hx = 16 * Math.pow(Math.sin(ang), 3);
+    const hy = -(13 * Math.cos(ang) - 5 * Math.cos(2 * ang) - 2 * Math.cos(3 * ang) - Math.cos(4 * ang));
+    const scale = (0.032 + Math.random() * 0.010) * sizeMult;
+    sparks.push({ x: cx, y: cy, vx: hx * scale, vy: hy * scale * 0.65, life: 0.95, col: chosen.c2, trail: false });
+  }
+
+  for (let i = 0; i < 18; i++) {
+    const ang = Math.random() * 2 * Math.PI;
+    const spd = (0.1 + Math.random() * 0.35) * sizeMult;
+    sparks.push({ x: cx, y: cy, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd * 0.6, life: 0.65, col: WHITE, trail: false });
+  }
+}
+
+function renderScene3(time) {
+  drawDoubleFrame(time, GOLD, WHITE);
+
+  const isMobile = COLS < 70;
+  const horizon = ROWS - (isMobile ? 16 : 14);
+  const moonX = COLS - (isMobile ? 11 : 17);
+  const moonY = isMobile ? 9 : 10;
+
+  // 1. ЗВЕЗДНОЕ НЕБО И ПОЛУМЕСЯЦ
+  for (let r = 4; r < horizon; r++) {
+    for (let c = 4; c < COLS - 4; c++) {
+      const dx = (c - moonX) * (isMobile ? 0.65 : 0.55);
+      const dy = r - moonY;
+      const dist1 = Math.sqrt(dx * dx + dy * dy);
+      const dist2 = Math.sqrt((dx - 2.3) * (dx - 2.3) + (dy + 1.1) * (dy + 1.1));
+
+      if (dist1 < 4.6 && dist2 > 3.9) {
+        const ch = dist1 > 3.8 ? "@" : ((c + r) % 2 === 0 ? "O" : "C");
+        drawChar(ch, c, r, GOLD, 1.0);
+      } else if (dist1 < 7.2 && (c + r) % 3 === 0) {
+        const halo = Math.max(0, (7.2 - dist1) / 7.2) * 0.35;
+        drawChar(".", c, r, GOLD, halo);
+      } else if ((c * 29 + r * 43) % 137 === 0) {
+        const twinkle = 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(time * 3.0 + c + r));
+        const ch = twinkle > 0.8 ? "*" : (twinkle > 0.55 ? "+" : ".");
+        drawChar(ch, c, r, twinkle > 0.75 ? WHITE : CYAN, twinkle);
+      }
+    }
+  }
+
+  // 2. СИЛУЭТ НОЧНОГО ГОРОДА НА ГОРИЗОНТЕ
+  for (let c = 4; c < COLS - 4; c++) {
+    const buildingId = Math.floor((c - 4) / 4);
+    const bHeight = 2 + ((buildingId * 7 + 3) % 5);
+    const edgeBoost = Math.floor(Math.abs(c - COLS / 2) / (isMobile ? 12 : 18));
+    const topBuilding = horizon - bHeight - edgeBoost;
+
+    for (let r = topBuilding; r < horizon; r++) {
+      if (r === topBuilding) {
+        drawChar("_", c, r, BLUE, 0.45);
+      } else if ((c % 4 === 1 || c % 4 === 2) && ((r + buildingId) % 2 === 0)) {
+        const winFlicker = 0.65 + 0.35 * Math.sin(time * 1.5 + c * 3 + r * 7);
+        drawChar(".", c, r, GOLD, winFlicker);
+      } else {
+        drawChar("#", c, r, CITY_DARK, 0.8);
+      }
+    }
+  }
+
+  // 3. НАДПИСЬ В ВЕРХНЕЙ ЧАСТИ НЕБА
+  const skyMsg = isMobile ? "ТЫ — МОЙ СВЕТ В НОЧИ" : "Т Ы  —  М О Й   С В Е Т   В   Н О Ч И";
+  const msgR = isMobile ? 5 : 7;
+  const msgC = isMobile ? 6 : 12;
+  const visible = Math.floor(Math.min(skyMsg.length, time * 14));
+  for (let i = 0; i < visible; i++) {
+    if (skyMsg.charAt(i) !== " ") {
+      const glow = 0.75 + 0.25 * Math.sin(time * 3 + i * 0.3);
+      drawChar(skyMsg.charAt(i), msgC + i, msgR, i % 2 === 0 ? GOLD : WHITE, glow);
+    }
+  }
+
+  // 4. ЗАПУСК ЗОЛОТЫХ РАКЕТ
+  if (Math.random() < 0.065 && rockets.length < 3) {
+    const rx = Math.floor((isMobile ? 10 : 18) + Math.random() * Math.max(10, COLS - (isMobile ? 22 : 40)));
+    const targetY = Math.floor((isMobile ? 12 : 11) + Math.random() * 9);
+    rockets.push({ x: rx, y: horizon - 2, targetY: targetY, vx: (Math.random() - 0.5) * 0.3 });
+  }
+
+  const newRockets = new Array();
+  for (let i = 0; i < rockets.length; i++) {
+    const rObj = rockets[i];
+    rObj.x += rObj.vx;
+    rObj.y -= 0.95;
+    for (let trail = 0; trail < 7; trail++) {
+      const ty = Math.floor(rObj.y + trail);
+      const tx = Math.floor(rObj.x - rObj.vx * trail);
+      if (tx >= 4 && tx < COLS - 4 && ty >= 4 && ty < horizon) {
+        const ch = trail === 0 ? "^" : (trail < 3 ? "|" : ":");
+        const col = trail === 0 ? WHITE : GOLD;
+        drawChar(ch, tx, ty, col, Math.max(0.1, 1.0 - trail * 0.15));
+      }
+    }
+    if (rObj.y <= rObj.targetY) {
+      spawnHeartFirework(rObj.x, rObj.y);
+    } else {
+      newRockets.push(rObj);
+    }
+  }
+  rockets = newRockets;
+
+  // 5. ВОДНАЯ ГЛАДЬ И ЛУННАЯ ДОРОЖКА
+  for (let r = horizon; r < ROWS - 4; r++) {
+    const depth = (r - horizon) / Math.max(1, (ROWS - 4 - horizon));
+    for (let c = 4; c < COLS - 4; c++) {
+      const moonDist = Math.abs(c - moonX);
+      const roadWidth = 2.0 + depth * (isMobile ? 6.5 : 9.0);
+      const wave = Math.sin(c * 0.3 + r * 0.9 - time * 4.0);
+
+      if (moonDist < roadWidth && wave > 0.15) {
+        const shimmer = (1.0 - moonDist / roadWidth) * (0.6 + 0.4 * wave);
+        drawChar(shimmer > 0.6 ? "=" : "~", c, r, GOLD, shimmer);
+      } else if (wave > 0.55) {
+        drawChar("~", c, r, BLUE, 0.35 + 0.2 * wave);
+      } else if ((c + r) % 6 === 0) {
+        drawChar("-", c, r, CYAN, 0.18);
+      }
+    }
+  }
+
+  // 6. ИСКРЫ САЛЮТА И ОТРАЖЕНИЯ В ВОДЕ
+  const newSparks = new Array();
+  for (let i = 0; i < sparks.length; i++) {
+    const sp = sparks[i];
+    const prevX = sp.x, prevY = sp.y;
+    sp.x += sp.vx;
+    sp.y += sp.vy;
+    sp.vx *= 0.955;
+    sp.vy = sp.vy * 0.955 + 0.016;
+    sp.life -= 0.021;
+
+    if (sp.life > 0) {
+      const ch = sp.life > 0.85 ? "@" : (sp.life > 0.55 ? "*" : (sp.life > 0.3 ? "+" : "."));
+      const ix = Math.floor(sp.x), iy = Math.floor(sp.y);
+      if (ix >= 4 && ix < COLS - 4 && iy >= 4 && iy < horizon) {
+        drawChar(ch, ix, iy, sp.life > 0.9 ? WHITE : sp.col, sp.life);
+
+        if (sp.trail && sp.life > 0.4) {
+          const tx = Math.floor(prevX), ty = Math.floor(prevY);
+          if (tx >= 4 && tx < COLS - 4 && ty >= 4 && ty < horizon) {
+            drawChar(".", tx, ty, sp.col, sp.life * 0.5);
+          }
+        }
+
+        const refY = horizon + (horizon - sp.y) * 0.42;
+        const ripple = Math.sin(refY * 0.9 + time * 6.5) * 1.8;
+        const rxRef = Math.floor(sp.x + ripple), ryRef = Math.floor(refY);
+        if (rxRef >= 4 && rxRef < COLS - 4 && ryRef >= horizon && ryRef < ROWS - 4) {
+          drawChar("~", rxRef, ryRef, sp.col, sp.life * 0.55);
+        }
+      }
+      newSparks.push(sp);
+    }
+  }
+  sparks = newSparks;
+}
+
+// =====================================================================
+// ОБРАБОТКА НАЖАТИЙ (СЕНСОРНЫЙ ЭКРАН И МЫШЬ) И ГЛАВНЫЙ ЦИКЛ
+// =====================================================================
+function handleTap(clientX, clientY) {
+  if (state === "menu") {
+    const c = Math.floor((clientX - OFFSET_X) / CELL_W);
+    const r = Math.floor((clientY - OFFSET_Y) / CELL_H);
+    const scaleX = COLS < 70 ? COLS / 2.25 : COLS / 3.1;
+    const scaleY = COLS < 70 ? ROWS / 3.15 : ROWS / 2.7;
+    const nx = (c - COLS / 2) / scaleX;
+    const ny = (r - ROWS / 2 + 1) / scaleY;
+
+    if (isInHeart(nx, ny)) {
+      state = getSector(nx, ny);
+      scene_t = 0.0;
+      rockets = new Array();
+      sparks = new Array();
+      if (state === 3) {
+        spawnHeartFirework(COLS / 2, Math.floor(ROWS * 0.28));
+      }
+    }
+  } else {
+    state = "menu";
+  }
+}
+
+canvas.addEventListener('pointerdown', function(e) {
+  e.preventDefault();
+  handleTap(e.clientX, e.clientY);
+});
+
+window.addEventListener('keydown', function(e) {
+  if (e.key === "Escape") state = "menu";
+});
+
+let lastTime = 0;
+function loop(timestamp) {
+  if (timestamp - lastTime >= 1000 / 30) {
+    lastTime = timestamp;
+    t += 0.05;
+    scene_t += 0.05;
+
+    ctx.fillStyle = "#08080e";
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    ctx.font = "bold " + FONT_SIZE + "px Consolas, 'Courier New', monospace";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "center";
+
+    const isMobile = COLS < 70;
+
+    if (state === "menu") {
+      const scaleX = isMobile ? COLS / 2.25 : COLS / 3.1;
+      const scaleY = isMobile ? ROWS / 3.15 : ROWS / 2.7;
+
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          const nx = (c - COLS / 2) / scaleX;
+          const ny = (r - ROWS / 2 + 1) / scaleY;
+          const val = getHeartValue(nx, ny);
+
+          if (val <= 0) {
+            const sec = getSector(nx, ny);
+            const isDivider = (ny < -0.02 && Math.abs(nx) < 0.04) || (Math.abs(ny + 0.02) < 0.04);
+            if (isDivider) {
+              drawChar(" ", c, r, BLACK);
+            } else {
+              const col = sec === 1 ? RED : (sec === 2 ? BLUE : GOLD);
+              const wave = 0.65 + 0.35 * Math.sin(t * 3 + c * 0.12 + r * 0.15);
+              const ch = val > -0.12 ? "#" : ((c + r) % 2 === 0 ? "*" : "+");
+              drawChar(ch, c, r, col, wave);
+            }
+          } else {
+            if ((c * 11 + r * 19) % 43 === 0) {
+              const blink = 0.25 + 0.45 * Math.sin(t * 2 + c);
+              drawChar(".", c, r, WHITE, blink);
+            }
+          }
+        }
+      }
+
+      ctx.fillStyle = "#f5f5fa";
+      ctx.font = "bold " + (isMobile ? 13 : 14) + "px sans-serif";
+      const hintText = isMobile
+        ? "Нажми на любой сектор сердца"
+        : "Нажми на любой из 3 секторов сердца (Красный / Синий / Золотой)";
+      ctx.fillText(hintText, WIDTH / 2, HEIGHT - 18);
+    } else {
+      if (state === 1) renderScene1(scene_t);
+      else if (state === 2) renderScene2(scene_t);
+      else if (state === 3) renderScene3(scene_t);
+
+      ctx.fillStyle = "#a0a0af";
+      ctx.font = "bold " + (isMobile ? 12 : 13) + "px sans-serif";
+      const backText = isMobile
+        ? "Нажми на экран, чтобы вернуться в меню"
+        : "Нажми мышкой в любом месте или ESC, чтобы вернуться в меню";
+      ctx.fillText(backText, WIDTH / 2, HEIGHT - 18);
+    }
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
